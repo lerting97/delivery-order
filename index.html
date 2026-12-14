@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Delivery Order – Customer Sign-off</title>
+<script src="lib/jspdf.umd.min.js"></script>
+<script>window.jspdf || document.write('<script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"><\/script>');</script>
+<style>
+  :root { --ink:#1f2933; --muted:#6b7785; --line:#d6dbe1; --accent:#2457c5; --bg:#f4f6f8; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background:var(--bg); color:var(--ink); }
+  main { max-width: 760px; margin: 32px auto; background:#fff; border-radius:12px; padding:28px; box-shadow:0 1px 3px rgba(0,0,0,.08); }
+  h1 { margin:0 0 4px; font-size:1.5rem; }
+  p.sub { margin:0 0 24px; color:var(--muted); }
+  label { display:block; font-weight:600; font-size:.9rem; margin-bottom:6px; }
+  input, textarea { width:100%; padding:10px 12px; border:1px solid var(--line); border-radius:8px; font:inherit; }
+  input:focus, textarea:focus { outline:2px solid var(--accent); outline-offset:-1px; border-color:transparent; }
+  .row { display:grid; grid-template-columns: 2fr 1fr; gap:16px; margin-bottom:20px; }
+  table { width:100%; border-collapse:collapse; margin-bottom:8px; }
+  th { text-align:left; font-size:.8rem; color:var(--muted); font-weight:600; padding:0 6px 6px; }
+  td { padding:4px 6px 4px 0; }
+  td.qty { width:90px; }
+  td.del { width:40px; }
+  .btn { border:0; border-radius:8px; padding:10px 16px; font:inherit; font-weight:600; cursor:pointer; }
+  .btn.primary { background:var(--accent); color:#fff; }
+  .btn.ghost { background:#eef1f5; color:var(--ink); }
+  .btn.x { background:none; color:#b42318; font-size:1.2rem; padding:6px; }
+  .section { margin-bottom:24px; }
+  .sigwrap { border:1px dashed #9aa5b1; border-radius:8px; background:#fcfcfd; position:relative; }
+  canvas { display:block; width:100%; height:200px; touch-action:none; cursor:crosshair; }
+  .sigline { position:absolute; left:24px; right:24px; bottom:40px; border-bottom:1px solid var(--line); pointer-events:none; }
+  .sighint { position:absolute; left:24px; bottom:16px; font-size:.8rem; color:var(--muted); pointer-events:none; }
+  .actions { display:flex; gap:12px; justify-content:flex-end; flex-wrap:wrap; }
+  .err { color:#b42318; font-size:.9rem; min-height:1.2em; margin:8px 0; }
+  @media (max-width:560px){ .row{grid-template-columns:1fr;} main{margin:0;border-radius:0;} }
+</style>
+</head>
+<body>
+<main>
+  <h1>Delivery Order</h1>
+  <p class="sub">Fill in the details, have the customer sign, then save as PDF.</p>
+
+  <div class="row">
+    <div>
+      <label for="name">Customer name</label>
+      <input id="name" type="text" autocomplete="off" placeholder="e.g. John Tan">
+    </div>
+    <div>
+      <label for="date">Date</label>
+      <input id="date" type="date">
+    </div>
+  </div>
+
+  <div class="section">
+    <label>Items</label>
+    <table>
+      <thead><tr><th>Description</th><th>Qty</th><th></th></tr></thead>
+      <tbody id="items"></tbody>
+    </table>
+    <button class="btn ghost" id="addItem" type="button">+ Add item</button>
+  </div>
+
+  <div class="section">
+    <label>Customer signature</label>
+    <div class="sigwrap">
+      <canvas id="sig"></canvas>
+      <div class="sigline"></div>
+      <div class="sighint">Sign above the line</div>
+    </div>
+  </div>
+
+  <div class="err" id="err"></div>
+  <div class="actions">
+    <button class="btn ghost" id="clearSig" type="button">Clear signature</button>
+    <button class="btn ghost" id="reset" type="button">New form</button>
+    <button class="btn primary" id="save" type="button">Save as PDF</button>
+  </div>
+</main>
+
+<script>
+// ---------- Items ----------
+const itemsEl = document.getElementById('items');
+function addItem(desc = '', qty = 1) {
+  const tr = document.createElement('tr');
+  tr.innerHTML = `
+    <td><input class="desc" type="text" placeholder="Item description"></td>
+    <td class="qty"><input class="q" type="number" min="1" step="1"></td>
+    <td class="del"><button class="btn x" type="button" title="Remove">&times;</button></td>`;
+  tr.querySelector('.desc').value = desc;
+  tr.querySelector('.q').value = qty;
+  tr.querySelector('.x').onclick = () => { if (itemsEl.children.length > 1) tr.remove(); };
+  itemsEl.appendChild(tr);
+}
+document.getElementById('addItem').onclick = () => addItem();
+
+// ---------- Signature pad ----------
+const canvas = document.getElementById('sig');
+const ctx = canvas.getContext('2d');
+let drawing = false, hasSig = false, last = null;
+
+function sizeCanvas() {
+  const ratio = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect();
+  const old = hasSig ? canvas.toDataURL() : null;
+  canvas.width = rect.width * ratio;
+  canvas.height = rect.height * ratio;
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.lineWidth = 2.2; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = '#111';
+  if (old) { const img = new Image(); img.onload = () => ctx.drawImage(img, 0, 0, rect.width, rect.height); img.src = old; }
+}
+function pos(e) { const r = canvas.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
+canvas.addEventListener('pointerdown', e => {
+  drawing = true; last = pos(e); canvas.setPointerCapture(e.pointerId);
+  ctx.beginPath(); ctx.arc(last.x, last.y, 1.1, 0, Math.PI * 2); ctx.fillStyle = '#111'; ctx.fill();
+  hasSig = true;
+});
+canvas.addEventListener('pointermove', e => {
+  if (!drawing) return;
+  const p = pos(e);
+  ctx.beginPath(); ctx.moveTo(last.x, last.y); ctx.lineTo(p.x, p.y); ctx.stroke();
+  last = p;
+});
+['pointerup', 'pointercancel', 'pointerleave'].forEach(t => canvas.addEventListener(t, () => drawing = false));
+function clearSig() { ctx.clearRect(0, 0, canvas.width, canvas.height); hasSig = false; }
+document.getElementById('clearSig').onclick = clearSig;
+window.addEventListener('resize', sizeCanvas);
+
+// ---------- Reset ----------
+function today() { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); }
+function resetForm() {
+  document.getElementById('name').value = '';
+  document.getElementById('date').value = today();
+  itemsEl.innerHTML = ''; addItem();
+  clearSig(); document.getElementById('err').textContent = '';
+}
+document.getElementById('reset').onclick = resetForm;
+
+// ---------- PDF ----------
+function trimmedSignature() {
+  // crop the signature to its drawn area so it sits nicely in the PDF
+  const { width: w, height: h } = canvas;
+  const data = ctx.getImageData(0, 0, w, h).data;
+  let minX = w, minY = h, maxX = 0, maxY = 0;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    if (data[(y * w + x) * 4 + 3] > 0) { if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y; }
+  }
+  const pad = 10; minX = Math.max(0, minX - pad); minY = Math.max(0, minY - pad);
+  maxX = Math.min(w, maxX + pad); maxY = Math.min(h, maxY + pad);
+  const c = document.createElement('canvas'); c.width = maxX - minX; c.height = maxY - minY;
+  const cx = c.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, c.width, c.height);
+  cx.drawImage(canvas, minX, minY, c.width, c.height, 0, 0, c.width, c.height);
+  return { url: c.toDataURL('image/png'), w: c.width, h: c.height };
+}
+
+document.getElementById('save').onclick = () => {
+  const err = document.getElementById('err');
+  const name = document.getElementById('name').value.trim();
+  const date = document.getElementById('date').value;
+  const items = [...itemsEl.children].map(tr => ({
+    desc: tr.querySelector('.desc').value.trim(),
+    qty: tr.querySelector('.q').value || '1'
+  })).filter(i => i.desc);
+
+  if (!name) return err.textContent = 'Please enter the customer name.';
+  if (!date) return err.textContent = 'Please choose a date.';
+  if (!items.length) return err.textContent = 'Please add at least one item.';
+  if (!hasSig) return err.textContent = 'Please ask the customer to sign.';
+  if (!window.jspdf) return err.textContent = 'PDF library failed to load – check your internet connection.';
+  err.textContent = '';
+
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+  const L = 20, R = 190;
+  const [y4, m2, d2] = date.split('-');
+  const dateStr = `${d2}/${m2}/${y4}`;
+
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(20);
+  doc.text('DELIVERY ORDER', L, 25);
+  doc.setDrawColor(36, 87, 197); doc.setLineWidth(0.8); doc.line(L, 29, R, 29);
+
+  doc.setFontSize(11);
+  doc.setFont('helvetica', 'bold'); doc.text('Customer:', L, 40);
+  doc.setFont('helvetica', 'normal'); doc.text(name, L + 24, 40);
+  doc.setFont('helvetica', 'bold'); doc.text('Date:', 140, 40);
+  doc.setFont('helvetica', 'normal'); doc.text(dateStr, 153, 40);
+
+  // items table
+  let y = 52;
+  doc.setFillColor(238, 241, 245); doc.rect(L, y - 6, R - L, 9, 'F');
+  doc.setFont('helvetica', 'bold');
+  doc.text('No.', L + 2, y); doc.text('Item', L + 16, y); doc.text('Qty', R - 14, y);
+  doc.setFont('helvetica', 'normal'); doc.setDrawColor(214, 219, 225); doc.setLineWidth(0.2);
+  y += 9;
+  items.forEach((it, i) => {
+    const lines = doc.splitTextToSize(it.desc, R - L - 40);
+    if (y + lines.length * 6 > 230) { doc.addPage(); y = 25; }
+    doc.text(String(i + 1), L + 2, y);
+    doc.text(lines, L + 16, y);
+    doc.text(String(it.qty), R - 14, y);
+    y += lines.length * 6;
+    doc.line(L, y - 3, R, y - 3);
+    y += 3;
+  });
+
+  // signature
+  if (y > 220) { doc.addPage(); y = 25; }
+  y += 12;
+  doc.setFont('helvetica', 'bold'); doc.text('Received in good order and condition by:', L, y);
+  const sig = trimmedSignature();
+  const maxW = 70, maxH = 30;
+  const scale = Math.min(maxW / sig.w, maxH / sig.h);
+  const sw = sig.w * scale, sh = sig.h * scale;
+  doc.addImage(sig.url, 'PNG', L, y + 4, sw, sh);
+  const lineY = y + 4 + maxH + 2;
+  doc.setDrawColor(31, 41, 51); doc.setLineWidth(0.3); doc.line(L, lineY, L + 80, lineY);
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(10);
+  doc.text(name, L, lineY + 5);
+  doc.text('Date: ' + dateStr, L, lineY + 10);
+
+  const safe = name.replace(/[^\w\- ]+/g, '').replace(/\s+/g, '_') || 'customer';
+  doc.save(`DO_${safe}_${date}.pdf`);
+};
+
+// init
+resetForm();
+sizeCanvas();
+</script>
+</body>
+</html>
