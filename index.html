@@ -4,6 +4,14 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Delivery Order – Customer Sign-off</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#2457c5">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Delivery Order">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <script src="lib/jspdf.umd.min.js"></script>
 <script>window.jspdf || document.write('<script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"><\/script>');</script>
 <style>
@@ -34,9 +42,53 @@
   .actions { display:flex; gap:12px; justify-content:flex-end; flex-wrap:wrap; }
   .err { color:#b42318; font-size:.9rem; min-height:1.2em; margin:8px 0; }
   @media (max-width:560px){ .row{grid-template-columns:1fr;} main{margin:0;border-radius:0;} }
+
+  /* ---------- Install drop-down banner ---------- */
+  .install {
+    position:fixed; top:0; left:0; right:0; z-index:50;
+    background:#fff; border-bottom:1px solid var(--line); box-shadow:0 6px 20px rgba(0,0,0,.12);
+    padding:14px 16px calc(14px) ; padding-top:calc(14px + env(safe-area-inset-top));
+    transform:translateY(-110%); transition:transform .35s ease;
+  }
+  .install.show { transform:translateY(0); }
+  .install .wrap { max-width:760px; margin:0 auto; display:flex; gap:14px; align-items:center; }
+  .install img { width:48px; height:48px; border-radius:12px; flex:none; }
+  .install .txt { flex:1; min-width:0; }
+  .install .txt b { display:block; }
+  .install .txt span { color:var(--muted); font-size:.88rem; }
+  .install .btns { display:flex; gap:8px; flex:none; }
+  .install .ios { display:none; margin-top:6px; font-size:.88rem; }
+  .install.is-ios .ios { display:block; }
+  .install.is-ios #installBtn { display:none; }
+  .share-ico { display:inline-block; vertical-align:-3px; }
+  .install-chip {
+    position:fixed; right:16px; bottom:16px; z-index:40; display:none;
+    background:var(--accent); color:#fff; border:0; border-radius:999px; padding:10px 16px;
+    font:inherit; font-weight:600; cursor:pointer; box-shadow:0 4px 14px rgba(36,87,197,.35);
+  }
+  .install-chip.show { display:block; }
+  @media (max-width:560px){ .install .wrap{flex-wrap:wrap;} .install .btns{width:100%; justify-content:flex-end;} }
+  @media (display-mode: standalone){ .install, .install-chip { display:none !important; } }
 </style>
 </head>
 <body>
+<div class="install" id="installBar" role="dialog" aria-label="Install app" aria-hidden="true">
+  <div class="wrap">
+    <img src="icons/icon-192.png" alt="">
+    <div class="txt">
+      <b>Install Delivery Order app</b>
+      <span>Add it to your home screen for quick access. Works offline.</span>
+      <div class="ios">On iPhone/iPad: tap
+        <svg class="share-ico" width="16" height="18" viewBox="0 0 16 18" fill="none" stroke="#2457c5" stroke-width="1.6"><path d="M8 1v11M4 5l4-4 4 4M3 8H1v9h14V8h-2"/></svg>
+        <b style="display:inline">Share</b>, then <b style="display:inline">Add to Home Screen</b>.</div>
+    </div>
+    <div class="btns">
+      <button class="btn ghost" id="installClose" type="button">Not now</button>
+      <button class="btn primary" id="installBtn" type="button">Install</button>
+    </div>
+  </div>
+</div>
+<button class="install-chip" id="installChip" type="button">&#8595; Install app</button>
 <main>
   <h1>Delivery Order</h1>
   <p class="sub">Fill in the details, have the customer sign, then save as PDF.</p>
@@ -225,6 +277,46 @@ document.getElementById('save').onclick = () => {
 // init
 resetForm();
 sizeCanvas();
+
+// ---------- PWA: offline + install drop-down ----------
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+(function () {
+  const bar = document.getElementById('installBar');
+  const chip = document.getElementById('installChip');
+  const isStandalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) ||
+                (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  let deferred = null;
+
+  function open() { bar.classList.add('show'); bar.setAttribute('aria-hidden', 'false'); chip.classList.remove('show'); }
+  function close() { bar.classList.remove('show'); bar.setAttribute('aria-hidden', 'true'); chip.classList.add('show'); }
+  function hideAll() { bar.classList.remove('show'); chip.classList.remove('show'); }
+
+  if (isStandalone) return;
+
+  // Android / Chrome / Edge: the browser tells us the app can be installed
+  window.addEventListener('beforeinstallprompt', e => {
+    e.preventDefault();
+    deferred = e;
+    setTimeout(open, 800);   // drop the banner down shortly after load
+  });
+
+  // iPhone / iPad Safari: no install event, show instructions instead
+  if (isIOS) { bar.classList.add('is-ios'); setTimeout(open, 800); }
+
+  document.getElementById('installBtn').onclick = async () => {
+    if (!deferred) return;
+    deferred.prompt();
+    const { outcome } = await deferred.userChoice;
+    deferred = null;
+    outcome === 'accepted' ? hideAll() : close();
+  };
+  document.getElementById('installClose').onclick = close;
+  chip.onclick = open;
+  window.addEventListener('appinstalled', hideAll);
+})();
 </script>
 </body>
 </html>
